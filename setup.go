@@ -1,119 +1,55 @@
 package eeaao
 
 import (
-	"context"
-	"fmt"
-	"net"
-	"strconv"
 	"strings"
-	"sync"
 
+	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/core/dnsserver"
 	"github.com/coredns/coredns/plugin"
 
 	//	clog "github.com/coredns/coredns/plugin/pkg/log"
-
-	"github.com/coredns/caddy"
+	"golang.org/x/exp/maps"
 )
 
-var log = clog.NewWithPlugin("eeaao")
+//var log = clog.NewWithPlugin("redis")
 
 func init() { plugin.Register("eeaao", setup) }
 
 func setup(c *caddy.Controller) error {
-	re, err := parse(c)
-	if err != nil {
-		return plugin.Error("eeaao", err)
+	c.Next()
+	if c.NextArg() {
+		return plugin.Error("eeaao", c.ArgErr())
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+
+	wh := Eeaao{}
 
 	dnsserver.GetConfig(c).AddPlugin(func(next plugin.Handler) plugin.Handler {
-		re.Next = next
-		return re
+		wh.Next = next
+		return wh
 	})
-	c.OnShutdown(func() error { cancel(); return nil })
-	return nil
-}
 
-func parse(c *caddy.Controller) (*Eeaao, error) {
-	re := New()
+	var spf = []string{"v=spf1"}
+	for idx, nodename := range MailServers {
+		//Populate MX records for fallback domains
+		MxHosts["y7"] = append(MxHosts["y7"], mxRecord{
+			uint8(10 + idx*10),
+			nodename, // + ".{{ .tld }}",
+		})
 
-	for c.Next() {
-		// cache [ttl] [zones..]
-		origins := make([]string, len(c.ServerBlockKeys))
-		copy(origins, c.ServerBlockKeys)
-		args := c.RemainingArgs()
-
-		if len(args) > 0 {
-			// first args may be just a number, then it is the ttl, if not it is a zone
-			ttl, err := strconv.Atoi(args[0])
-			if err == nil {
-				// Reserve 0 (and smaller for future things)
-				if ttl <= 0 {
-					return nil, fmt.Errorf("cache TTL can not be zero or negative: %d", ttl)
-				}
-				args = args[1:]
-			}
-			if len(args) > 0 {
-				copy(origins, args)
-			}
+		//Add actual IP addresses to SPF records
+		for _, ipAddress := range staticHosts[nodename].ipv4 {
+			spf = append(spf, "ip4:"+ipAddress.String())
 		}
-
-		// Refinements? In an extra block.
-		for c.NextBlock() {
-			switch c.Val() {
-			case "server":
-				args := c.RemainingArgs()
-				if len(args) < 1 {
-					return nil, c.ArgErr()
-				}
-				h, _, err := net.SplitHostPort(args[0])
-				if err != nil && strings.Contains(err.Error(), "missing port in address") {
-					if x := net.ParseIP(args[0]); x == nil {
-						return nil, fmt.Errorf("failed to parse IP: %s", args[0])
-					}
-
-					re.addr = net.JoinHostPort(args[0], "6379")
-					continue
-				}
-				if err != nil {
-					return nil, err
-				}
-				// h should be a valid IP
-				if x := net.ParseIP(h); x == nil {
-					return nil, fmt.Errorf("failed to parse IP: %s", h)
-				}
-				re.addr = args[0]
-			case "db":
-				args := c.RemainingArgs()
-				if len(args) < 1 {
-					return nil, c.ArgErr()
-				}
-				re.dbnumber = args[0]
-
-			case "auth":
-				args := c.RemainingArgs()
-				if len(args) < 1 {
-					return nil, c.ArgErr()
-				}
-				re.auth = args[0]
-
-			default:
-				return nil, c.ArgErr()
-			}
+		for _, ipAddress := range staticHosts[nodename].ipv6 {
+			spf = append(spf, "ip6:"+ipAddress.String())
 		}
-
-		for i := range origins {
-			origins[i] = plugin.Host(origins[i]).Normalize()
-		}
-		re.Zones = origins
-
-		return re, nil
 	}
 
-	return nil, nil
+	staticHostKeys = maps.Keys(staticHosts)
+
+	//and finally, the policy
+	spf = append(spf, "-all")
+	spfRecords["y7"] = strings.Join(spf, " ")
+
+	return nil
 }
-
-func (re *Eeaao) Name() string { return "eeaao" }
-
-var once sync.Once

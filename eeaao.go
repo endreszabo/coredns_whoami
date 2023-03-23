@@ -1,170 +1,330 @@
 package eeaao
 
 import (
-	"errors"
-	"net"
-	"strings"
-
-	//	"time"
 	"context"
+	"net"
+	"strconv"
 
 	"github.com/coredns/coredns/plugin"
-	"github.com/coredns/coredns/plugin/pkg/log"
-	//	"github.com/coredns/coredns/plugin/metrics"
 	"github.com/coredns/coredns/request"
 
-	"github.com/mediocregopher/radix/v4"
+	"os"
+	"strings"
+	"time"
+
 	"github.com/miekg/dns"
+	//    "golang.org/x/exp/slices"
 )
 
+const name = "eeaao"
+
+// Eeaao is a plugin that returns your IP address, port and the protocol used for connecting
+// to CoreDNS.
+type Eeaao struct {
+	Next plugin.Handler
+}
+
 /*
-// Add adds the message m under k in Redis.
-func Add(p *pool.Pool, key int, m *dns.Msg, duration time.Duration) error {
-	// SETEX key duration m
-	conn, err := p.Get()
-	if err != nil {
-		return err
-	}
-	defer p.Put(conn)
-
-	resp := conn.Cmd("SETEX", strconv.Itoa(key), int(duration.Seconds()), ToString(m))
-
-	return resp.Err
+type nameserver struct {
+	nodename string
+	ipv4     []net.IP
+	ipv6     []net.IP
 }
 */
 
-// Get returns the message under key from Redis.
-func GetRange(ctx context.Context, p radix.Client, key string, rrtype string) ([]string, uint32, error) {
-	var rv []string
-	mn := radix.Maybe{Rcv: &rv}
-
-	err := p.Do(ctx, radix.Cmd(&mn, "LRANGE", key+"/"+rrtype, "0", "5"))
-	if err != nil {
-		log.Debugf("could not get redis LRANGE values; key='%s', err='%v'", key, err)
-		return rv, 0, err
-	} else if mn.Null {
-		log.Debugf("could not get redis value; key='%s', err='%v'", key, err)
-		return rv, 0, errors.New("redis does not have key")
-	} else if len(rv) == 0 {
-		log.Debugf("could not get redis value; key='%s', err='%v'", key, err)
-		return rv, 0, errors.New("range has zero length")
-	}
-
-	var respTTL int
-
-	err = p.Do(ctx, radix.Cmd(&respTTL, "TTL", key+"/"+rrtype))
-	if err == nil {
-		return rv, uint32(respTTL), nil
-	} else {
-		log.Debugf("Could not get redis TTL; key='%s', err='%v'", key, err)
-		return rv, 0, err
-	}
+type ipset struct {
+	ipv4 []net.IP
+	ipv6 []net.IP
 }
 
-func Get(ctx context.Context, p radix.Client, key string, rrtype string) (string, uint32, error) {
-	var rv string
-	mn := radix.Maybe{Rcv: &rv}
+var MailServers = []string{"iedub0", "hubud0"}
+var nameServers = []string{"hubud0", "iedub0"}
 
-	if err := p.Do(ctx, radix.Cmd(&mn, "GET", key+"/"+rrtype)); err != nil {
-		log.Debugf("could not get redis value; key='%s', err='%v'", key, err)
-		return "", 0, err
-	} else if mn.Null {
-		log.Debugf("could not get redis value; key='%s', err='%v'", key, err)
-		return "", 0, errors.New("redis does not have key")
-	}
+var domainsWithGoogleMailservers = []string{"end.re.", "urbnet.hu.", "y7.hu."}
 
-	var respTTL int
-
-	if err := p.Do(ctx, radix.Cmd(&respTTL, "TTL", key+"/"+rrtype)); err == nil {
-		return rv, uint32(respTTL), nil
-	} else {
-		log.Debugf("Could not get redis TTL; key='%s', err='%v'", key, err)
-		return "", 0, err
-	}
+var staticHosts = map[string]ipset{
+	"iedub0": {
+		[]net.IP{net.ParseIP("54.77.48.44")},
+		[]net.IP{net.ParseIP("2a05:d018:563:7900::25")},
+	},
+	"hubud0": {
+		[]net.IP{net.ParseIP("88.151.99.71")},
+		[]net.IP{net.ParseIP("2a01:270:9047::1")},
+	},
+	"atvie1": {
+		[]net.IP{net.ParseIP("158.255.211.76")},
+		[]net.IP{net.ParseIP("2a03:f80:ed15:158:255:211:76:0")},
+	},
+	"nldro0": {
+		[]net.IP{net.ParseIP("5.255.100.45")},
+		[]net.IP{net.ParseIP("2a04:52c0:105:bc73::1")},
+	},
+	"defra1": {
+		[]net.IP{net.ParseIP("141.144.248.37")},
+		[]net.IP{net.ParseIP("2603:c020:800a:5f00::22")},
+	},
 }
 
-func (r *Redis) createReplyMsg(ctx context.Context, state request.Request) *dns.Msg {
-	reply := new(dns.Msg)
-	var answer dns.RR
+var staticHostKeys = []string{}
 
-	key := state.QName()
+type mxRecord struct {
+	priority uint8
+	value    string
+}
 
-	switch state.QType() {
+var MxHosts = map[string][]mxRecord{
+	"google": {
+		{10, "aspmx.l.google.com."},
+		{20, "alt1.aspmx.l.google.com."},
+		{20, "alt2.aspmx.l.google.com."},
+		{30, "aspmx2.googlemail.com."},
+		{30, "aspmx3.googlemail.com."},
+		{30, "aspmx4.googlemail.com."},
+		{30, "aspmx5.googlemail.com."},
+	},
+	"y7": {},
+}
+
+func Contains[T comparable](s []T, e T) bool {
+	for _, v := range s {
+		if v == e {
+			return true
+		}
+	}
+	return false
+}
+
+var spfRecords = map[string]string{
+	"google": "v=spf1 include:_spf.google.com ~all",
+}
+
+var utc = time.FixedZone("UTC", 0)
+
+func (wh Eeaao) createSOA(md EeaaoReqMetadata, res *dns.Msg) error {
+	soa := new(dns.SOA)
+	soa.Hdr = dns.RR_Header{Name: md.tld + ".", Rrtype: dns.TypeSOA, Class: md.state.QClass(), Ttl: 3600}
+	soa.Ns = "iedub0." + md.fqtn
+	soa.Mbox = "dnsadm." + md.fqtn
+	soa.Serial = 2022040901
+	soa.Refresh = 10800
+	soa.Retry = 3600
+	soa.Expire = 604800
+	soa.Minttl = 3600
+
+	if md.fqdn == md.fqtn {
+		res.Answer = append(res.Answer, soa)
+	} else {
+		res.Ns = append(res.Answer, soa)
+
+	}
+
+	return nil
+}
+
+func (wh Eeaao) createDKIM(md EeaaoReqMetadata, res *dns.Msg) error {
+	dkim := new(dns.TXT)
+	dkim.Hdr = dns.RR_Header{Name: md.fqdn, Rrtype: dns.TypeTXT, Class: md.state.QClass(), Ttl: 86400}
+	dkim.Txt = []string{"v=DKIM1;p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtyuKITb4kbBKqmB8jPgUOxPSf/B3CV9l1LPpWcfk7j+BdWFR1gblhvR0sE0pk3tSXmRXpxQqNCY2+qS9jOGj+9Bzs4xgKu9ijzOmTr/1F5YLOoF6fXAibpjgkO8dOz1bUCINxN6A2XiRccN2bQpE/S+sU1JkjVAKeIybS3ScCeN35x3YO+E/YNWziDwbzeiW0Gd5TD+Wp", "51DlmQf+bX3sGSkyre5rsZ83cqRw6fmyp0kcrz0CEIaVlE8PSxUYG8l2EVLxPo6EtdhkCawWp+UdMZdwUV51iUsqofMA15BwYdyjNiV7SL7BgRuKHYUdaTjhynGjUi4rwHlzmGGvutMPQIDAQAB"}
+	res.Answer = append(res.Answer, dkim)
+
+	return nil
+}
+
+func (wh Eeaao) createDMARC(md EeaaoReqMetadata, res *dns.Msg) error {
+	dkim := new(dns.TXT)
+	dkim.Hdr = dns.RR_Header{Name: md.fqdn, Rrtype: dns.TypeTXT, Class: md.state.QClass(), Ttl: 864000}
+	dkim.Txt = []string{"v=DMARC1; p=none; adkim=r; aspf=r;rua=mailto:dmarc-rua@dmarc." + md.tld + "; ruf=mailto:dmarc-ruf@dmarc." + md.tld + "; pct=100"}
+	res.Answer = append(res.Answer, dkim)
+
+	return nil
+}
+
+func (wh Eeaao) createSPF(md EeaaoReqMetadata, res *dns.Msg) error {
+	dkim := new(dns.TXT)
+	dkim.Hdr = dns.RR_Header{Name: md.fqdn, Rrtype: dns.TypeTXT, Class: md.state.QClass(), Ttl: 86400}
+	targetSPFRecord := "y7"
+	if Contains(domainsWithGoogleMailservers, md.fqdn) {
+		targetSPFRecord = "google"
+	}
+	dkim.Txt = []string{spfRecords[targetSPFRecord]}
+	res.Answer = append(res.Answer, dkim)
+
+	return nil
+}
+
+func (wh Eeaao) whoami(state request.Request, res *dns.Msg) error {
+	ip := state.IP()
+	txt := new(dns.TXT)
+
+	switch state.Family() {
+	case 1:
+		rr := new(dns.A)
+		rr.Hdr = dns.RR_Header{Name: state.QName(), Rrtype: dns.TypeA, Class: state.QClass(), Ttl: 5}
+		rr.A = net.ParseIP(ip).To4()
+		res.Answer = append(res.Answer, rr)
+		txt.Txt = append(txt.Txt, "ip_family=ipv4")
+	case 2:
+		rr := new(dns.AAAA)
+		rr.Hdr = dns.RR_Header{Name: state.QName(), Rrtype: dns.TypeAAAA, Class: state.QClass(), Ttl: 5}
+		rr.AAAA = net.ParseIP(ip)
+		res.Answer = append(res.Answer, rr)
+		txt.Txt = append(txt.Txt, "ip_family=ipv6")
+	}
+
+	txt.Hdr = dns.RR_Header{Name: state.QName(), Rrtype: dns.TypeTXT, Class: state.QClass(), Ttl: 5}
+	if hostname, err := os.Hostname(); err == nil {
+		txt.Txt = append(txt.Txt, "final_nameserver="+hostname)
+	}
+	txt.Txt = append(txt.Txt, "source_address="+ip)
+
+	txt.Txt = append(txt.Txt, "dns_id="+strconv.Itoa(int(res.Id)))
+	txt.Txt = append(txt.Txt, "ip_protocol="+state.Proto())
+	txt.Txt = append(txt.Txt, "source_port="+state.Port())
+
+	if timeText, err := time.Now().In(utc).MarshalText(); err == nil {
+		txt.Txt = append(txt.Txt, "hit_time="+string(timeText))
+	}
+
+	res.Extra = append(res.Extra, txt)
+
+	return nil
+}
+
+func (wh Eeaao) returnHost(md EeaaoReqMetadata, res *dns.Msg) error {
+	switch md.state.QType() {
 	case dns.TypeA:
-		m, ttl, err := Get(ctx, r.pool, strings.ToLower(key), "A")
-		if err != nil {
-			log.Debugf("failed to get response from redis; err='%s'", err)
-			return nil
+		for _, address := range staticHosts[md.parts[0]].ipv4 {
+			var rr dns.RR = new(dns.A)
+			rr.(*dns.A).Hdr = dns.RR_Header{Name: md.state.QName(), Rrtype: dns.TypeA, Class: md.state.QClass(), Ttl: 3600}
+			rr.(*dns.A).A = address
+			res.Answer = append(res.Answer, rr)
 		}
-
-		answer = new(dns.A)
-		answer.(*dns.A).Hdr = dns.RR_Header{Name: state.QName(), Rrtype: dns.TypeA, Class: state.QClass()}
-		answer.(*dns.A).A = net.ParseIP(m).To4()
-		answer.(*dns.A).Hdr.Ttl = ttl
-
-		reply.Answer = []dns.RR{answer}
-
 	case dns.TypeAAAA:
-		m, ttl, err := Get(ctx, r.pool, strings.ToLower(key), "AAAA")
-		if err != nil {
-			log.Debugf("failed to get response from redis; err='%s'", err)
-			return nil
+		for _, address := range staticHosts[md.parts[0]].ipv6 {
+			var rr dns.RR = new(dns.AAAA)
+			rr.(*dns.AAAA).Hdr = dns.RR_Header{Name: md.state.QName(), Rrtype: dns.TypeAAAA, Class: md.state.QClass(), Ttl: 3600}
+			rr.(*dns.AAAA).AAAA = address
+			res.Answer = append(res.Answer, rr)
 		}
+	}
+	return nil
+}
 
-		answer = new(dns.AAAA)
-		answer.(*dns.AAAA).Hdr = dns.RR_Header{Name: state.QName(), Rrtype: dns.TypeAAAA, Class: state.QClass()}
-		answer.(*dns.AAAA).AAAA = net.ParseIP(m)
-		answer.(*dns.AAAA).Hdr.Ttl = ttl
+func (wh Eeaao) createNS(md EeaaoReqMetadata, res *dns.Msg) error {
+	for _, server := range nameServers {
+		ns := new(dns.NS)
+		nsName := server + "." + md.fqtn
+		ns.Hdr = dns.RR_Header{Name: md.state.QName(), Rrtype: dns.TypeNS, Class: md.state.QClass(), Ttl: 3600}
+		ns.Ns = nsName
+		res.Answer = append(res.Answer, ns)
 
-		reply.Answer = []dns.RR{answer}
-
-	case dns.TypeTXT:
-		m, ttl, err := GetRange(ctx, r.pool, strings.ToLower(key), "TXT")
-		if err != nil {
-			log.Debugf("failed to get response from redis; err='%s'", err)
-			return nil
+		//Additional A/AAAA glue records for the nameservers
+		for _, address := range staticHosts[server].ipv4 {
+			var rr dns.RR = new(dns.A)
+			rr.(*dns.A).Hdr = dns.RR_Header{Name: nsName, Rrtype: dns.TypeA, Class: md.state.QClass(), Ttl: 86400}
+			rr.(*dns.A).A = address
+			res.Extra = append(res.Extra, rr)
 		}
-
-		var answerRRs []dns.RR
-
-		for _, record := range m {
-			answer = new(dns.TXT)
-			answer.(*dns.TXT).Hdr = dns.RR_Header{Name: state.QName(), Rrtype: dns.TypeTXT, Class: state.QClass()}
-			//answer.(*dns.TXT).Txt = strings.Split(record, "")
-			answer.(*dns.TXT).Txt = []string{record}
-			answer.(*dns.TXT).Hdr.Ttl = ttl
-			answerRRs = append(answerRRs, answer)
+		for _, address := range staticHosts[server].ipv6 {
+			var rr dns.RR = new(dns.AAAA)
+			rr.(*dns.AAAA).Hdr = dns.RR_Header{Name: nsName, Rrtype: dns.TypeAAAA, Class: md.state.QClass(), Ttl: 86400}
+			rr.(*dns.AAAA).AAAA = address
+			res.Extra = append(res.Extra, rr)
 		}
-		reply.Answer = answerRRs
-
-	default:
-		return nil
 	}
 
-	log.Debugf("Returning response from Redis: %s for %v", reply, state.QName())
-	return reply
+	return nil
+}
+
+func (wh Eeaao) createMX(md EeaaoReqMetadata, res *dns.Msg) error {
+	targetMailservers := "y7"
+	if Contains(domainsWithGoogleMailservers, md.fqdn) {
+		targetMailservers = "google"
+	}
+	for _, server := range MxHosts[targetMailservers] {
+		mx := new(dns.MX)
+		mailserverName := server.value
+		if targetMailservers == "y7" {
+			mailserverName += "." + md.fqtn
+		}
+		mx.Hdr = dns.RR_Header{Name: md.state.QName(), Rrtype: dns.TypeMX, Class: md.state.QClass(), Ttl: 60}
+		mx.Mx = mailserverName
+		mx.Preference = uint16(server.priority)
+		res.Answer = append(res.Answer, mx)
+
+		//Additional A/AAAA glue records for the mail servers
+		for _, address := range staticHosts[server.value].ipv4 {
+			var rr dns.RR = new(dns.A)
+			rr.(*dns.A).Hdr = dns.RR_Header{Name: mailserverName, Rrtype: dns.TypeA, Class: md.state.QClass(), Ttl: 86400}
+			rr.(*dns.A).A = address
+			res.Extra = append(res.Extra, rr)
+		}
+		for _, address := range staticHosts[server.value].ipv6 {
+			var rr dns.RR = new(dns.AAAA)
+			rr.(*dns.AAAA).Hdr = dns.RR_Header{Name: mailserverName, Rrtype: dns.TypeAAAA, Class: md.state.QClass(), Ttl: 86400}
+			rr.(*dns.AAAA).AAAA = address
+			res.Extra = append(res.Extra, rr)
+		}
+	}
+
+	return nil
+}
+
+type EeaaoReqMetadata struct {
+	fqdn  string
+	fqtn  string
+	parts []string
+	tld   string
+	state request.Request
 }
 
 // ServeDNS implements the plugin.Handler interface.
-func (re *Redis) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+func (wh Eeaao) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
 	state := request.Request{W: w, Req: r}
+	res := new(dns.Msg)
+	res.SetReply(r)
+	res.Authoritative = true
+	var fqdn = state.QName()
+	var parts = strings.Split(fqdn, ".")
+	parts = parts[:len(parts)-1]
 
-	zone := plugin.Zones(re.Zones).Matches(state.Name())
-	if zone == "" {
-		return plugin.NextOrFailure(re.Name(), re.Next, ctx, w, r)
+	if len(parts) >= 2 {
+		var tld = strings.Join(parts[len(parts)-2:], ".")
+		var fqtn = strings.Join(parts[len(parts)-2:], ".") + "."
+		var md = EeaaoReqMetadata{
+			fqdn, fqtn, parts, tld, state,
+		}
+		//log.Debugf("[%s] [%s] [%s] [%s]", fqdn, fqtn, tld, parts)
+
+		if state.QType() == dns.TypeSOA {
+			Eeaao.createSOA(wh, md, res)
+		} else if len(parts) == 2 && state.QType() == dns.TypeNS {
+			Eeaao.createNS(wh, md, res)
+		} else if state.QType() == dns.TypeNS {
+			Eeaao.createSOA(wh, md, res)
+		} else if state.QType() == dns.TypeMX {
+			Eeaao.createMX(wh, md, res)
+		} else if state.QType() == dns.TypeTXT {
+			if parts[0] == "may2017" && parts[1] == "_domainkey" {
+				Eeaao.createDKIM(wh, md, res)
+			} else if parts[0] == "_dmarc" {
+				Eeaao.createDMARC(wh, md, res)
+			} else {
+				Eeaao.createSPF(wh, md, res)
+			}
+		} else if len(parts) == 3 && Contains(staticHostKeys, parts[0]) {
+			Eeaao.returnHost(wh, md, res)
+		} else if len(parts) == 3 && parts[0] == "myip" {
+			Eeaao.whoami(wh, state, res)
+		} else {
+			return plugin.NextOrFailure(wh.Name(), wh.Next, ctx, w, r)
+		}
 	}
 
-	m := re.createReplyMsg(ctx, state)
-	if m == nil {
-		//		crr := &ResponseWriter{ResponseWriter: w, Redis: re, state: state, server: metrics.WithServer(ctx)}
-		//		return plugin.NextOrFailure(re.Name(), re.Next, ctx, crr, r)
-		return plugin.NextOrFailure(re.Name(), re.Next, ctx, w, r)
-	}
+	w.WriteMsg(res)
 
-	m.SetReply(r)
-	m.Authoritative = true
-	w.WriteMsg(m)
-	log.Debugf("uzenet ami kiment: %v", m)
-
-	return dns.RcodeSuccess, nil
+	return 0, nil
 }
+
+// Name implements the Handler interface.
+func (wh Eeaao) Name() string { return name }

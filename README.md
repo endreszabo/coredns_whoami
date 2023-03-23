@@ -1,90 +1,58 @@
-# redisc
+# whoami
 
 ## Name
 
-*redisc* - enables a networked cache using Redis.
+*whoami* - returns your resolver's local IP address, port and transport.
 
 ## Description
 
-With *redisc* responses can be cached for up to 3600s. Caching in Redis is mostly useful in
-a setup where multiple CoreDNS instances share a VIP. E.g. multiple CoreDNS pods in a Kubernetes
-cluster.
+The *whoami* plugin is not really that useful, but can be used for having a simple (fast) endpoint
+to test clients against. When *whoami* returns a response it will have your client's IP address in
+the additional section as either an A or AAAA record.
 
-If Redis is not reachable this plugin will be a noop. The *cache* and *redisc* plugin can be used
-together, where *cache* is the L1 and *redisc* is the L2 level cache.
-If multiple CoreDNS instances get a cache miss for the same item, they will all be fetching the same
-information from an upstream and updating the cache, i.e. there is no (extra) coordination between
-those instances.
+The reply always has an empty answer section. The port and transport are included in the additional
+section as a SRV record, transport can be "tcp" or "udp".
 
-If Redis is not available CoreDNS will simply not cache anything if metrics are enabled this will be
-visible in the `set_errors_total` metric.
+~~~ txt
+._<transport>.qname. 0 IN SRV 0 0 <port> .
+~~~
+
+The *whoami* plugin will respond to every A or AAAA query, regardless of the query name.
+
+If CoreDNS can't find a Corefile on startup this is the _default_ plugin that gets loaded. As such
+it can be used to check that CoreDNS is responding to queries. Other than that this plugin is of
+limited use in production.
 
 ## Syntax
 
 ~~~ txt
-redisc [TTL] [ZONES...]
+whoami
 ~~~
-
-* **TTL** max TTL in seconds. If not specified, the maximum TTL will be used, which is 3600 for
-    noerror responses and 1800 for denial of existence ones.
-    Setting a TTL of 300: `redisc 300` would cache records up to 300 seconds.
-* **ZONES** zones it should cache for. If empty, the zones from the configuration block are used.
-
-Each element in the Redis cache is cached according to its TTL (with **TTL** as the max). For the negative
-cache, the SOA's MinTTL value is used. When no endpoint is specified the default of `127.0.0.1:6379` will
-be used.
-
-If you want more control:
-
-~~~ txt
-redisc [TTL] [ZONES...] {
-    endpoint ENDPOINT
-}
-~~~
-
-* **TTL**  and **ZONES** as above.
-* `endpoint` specifies which **ENDPOINT** to use for Redis, this default to `127.0.0.1:6379`.
-
-## Metrics
-
-If monitoring is enabled (via the *prometheus* directive) then the following metrics are exported:
-
-* `coredns_redisc_hits_total{server}` - Counter of cache hits.
-* `coredns_redisc_misses_total{server}` - Counter of cache misses.
-* `coredns_redisc_set_errors_total{server}` - Counter of errors when connecting to Redis.
-* `coredns_redisc_drops_total{server}` - Counter of dropped messages.
-
-The `server` label indicates which server handled the request, see the *metrics* plugin for details.
 
 ## Examples
 
-Enable caching for all zones, cache locally and also cache for up to 40s in the cluster wide Redis.
+Start a server on the default port and load the *whoami* plugin.
 
 ~~~ corefile
-. {
-    cache 30
-    redisc 40 {
-        endpoint 10.0.240.1:69
-    }
+example.org {
     whoami
 }
 ~~~
 
-Proxy to Google Public DNS and only cache responses for example.org (and below).
+When queried for "example.org A", CoreDNS will respond with:
 
-~~~ corefile
-. {
-    proxy . 8.8.8.8:53
-    redisc example.org
-}
+~~~ txt
+;; QUESTION SECTION:
+;example.org.   IN       A
+
+;; ADDITIONAL SECTION:
+example.org.            0       IN      A       10.240.0.1
+_udp.example.org.       0       IN      SRV     0 0 40212
 ~~~
 
 ## See Also
 
-See [the Redis site for more information](https://redis.io) on Redis. An external plugin called
-[redis](https://coredns.io/explugins/redis) already exists, hence this is named *redisc*, for
-"redis cache".
+[Read the blog post][blog] on how this plugin is built, or [explore the source code][code].
 
-## Bugs
-
-There is little unit testing.
+[blog]: https://coredns.io/2017/03/01/how-to-add-plugins-to-coredns/
+[code]: https://github.com/coredns/coredns/blob/master/plugin/whoami/
