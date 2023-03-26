@@ -1,4 +1,4 @@
-module github.com/endreszabo/eeaaoo
+module github.com/endreszabo/eeaao
 
 go 1.20
 
