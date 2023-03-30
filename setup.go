@@ -6,9 +6,7 @@ import (
 	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/core/dnsserver"
 	"github.com/coredns/coredns/plugin"
-
 	//	clog "github.com/coredns/coredns/plugin/pkg/log"
-	"golang.org/x/exp/maps"
 )
 
 //var log = clog.NewWithPlugin("redis")
@@ -44,8 +42,6 @@ func setup(c *caddy.Controller) error {
 			spf = append(spf, "ip6:"+ipAddress.String())
 		}
 	}
-
-	staticHostKeys = maps.Keys(staticHosts)
 
 	//and finally, the policy
 	spf = append(spf, "-all")

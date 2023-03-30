@@ -6,7 +6,7 @@ import (
 	"strconv"
 
 	"github.com/coredns/coredns/plugin"
-//	"github.com/coredns/coredns/coremain"
+	//	"github.com/coredns/coredns/coremain"
 	"github.com/coredns/coredns/request"
 
 	"os"
@@ -65,8 +65,6 @@ var staticHosts = map[string]ipset{
 		[]net.IP{net.ParseIP("2603:c020:800a:5f00::22")},
 	},
 }
-
-var staticHostKeys = []string{}
 
 type mxRecord struct {
 	priority uint8
@@ -178,7 +176,7 @@ func (wh Eeaao) whoami(state request.Request, res *dns.Msg) error {
 	txt.Txt = append(txt.Txt, "dns_id="+strconv.Itoa(int(res.Id)))
 	txt.Txt = append(txt.Txt, "ip_protocol="+state.Proto())
 	txt.Txt = append(txt.Txt, "source_port="+state.Port())
-//	txt.Txt = append(txt.Txt, "git_commit="+coremain.GitCommit)
+	//	txt.Txt = append(txt.Txt, "git_commit="+coremain.GitCommit)
 
 	if timeText, err := time.Now().In(utc).MarshalText(); err == nil {
 		txt.Txt = append(txt.Txt, "hit_time="+string(timeText))
@@ -187,40 +185,41 @@ func (wh Eeaao) whoami(state request.Request, res *dns.Msg) error {
 	res.Extra = append(res.Extra, txt)
 
 	/*
-	if option := res.IsEdns0(); option != nil {
-		var exists bool
+		if option := res.IsEdns0(); option != nil {
+			var exists bool
 
-		for _, o := range option.Option {
-			if e, ok := o.(*dns.EDNS0_NSID); ok {
-				e.Code = dns.EDNS0NSID
-				e.Nsid = hex.EncodeToString([]byte(hostname))
-				exists = true
+			for _, o := range option.Option {
+				if e, ok := o.(*dns.EDNS0_NSID); ok {
+					e.Code = dns.EDNS0NSID
+					e.Nsid = hex.EncodeToString([]byte(hostname))
+					exists = true
+				}
+			}
+
+			// Append the NSID if it doesn't exist in EDNS0 options
+			if !exists {
+				option.Option = append(option.Option, &dns.EDNS0_NSID{
+					Code: dns.EDNS0NSID,
+					Nsid: hex.EncodeToString([]byte(hostname)),
+				})
 			}
 		}
-
-		// Append the NSID if it doesn't exist in EDNS0 options
-		if !exists {
-			option.Option = append(option.Option, &dns.EDNS0_NSID{
-				Code: dns.EDNS0NSID,
-				Nsid: hex.EncodeToString([]byte(hostname)),
-			})
-		}
-	}
 	*/
 	return nil
 }
 
 func (wh Eeaao) returnHost(md EeaaoReqMetadata, res *dns.Msg) error {
+	host := staticHosts[md.parts[0]]
 	switch md.state.QType() {
 	case dns.TypeA:
-		for _, address := range staticHosts[md.parts[0]].ipv4 {
+		for _, address := range host.ipv4 {
 			var rr dns.RR = new(dns.A)
 			rr.(*dns.A).Hdr = dns.RR_Header{Name: md.state.QName(), Rrtype: dns.TypeA, Class: md.state.QClass(), Ttl: 3600}
 			rr.(*dns.A).A = address
 			res.Answer = append(res.Answer, rr)
 		}
 	case dns.TypeAAAA:
-		for _, address := range staticHosts[md.parts[0]].ipv6 {
+		for _, address := range host.ipv6 {
 			var rr dns.RR = new(dns.AAAA)
 			rr.(*dns.AAAA).Hdr = dns.RR_Header{Name: md.state.QName(), Rrtype: dns.TypeAAAA, Class: md.state.QClass(), Ttl: 3600}
 			rr.(*dns.AAAA).AAAA = address
@@ -228,6 +227,17 @@ func (wh Eeaao) returnHost(md EeaaoReqMetadata, res *dns.Msg) error {
 		}
 	}
 	return nil
+}
+
+func (wh Eeaao) hasHost(nodeName string) bool {
+	host, ok := staticHosts[nodeName]
+	if !ok {
+		return false
+	}
+	if len(host.ipv4) == 0 && len(host.ipv6) == 0 {
+		return false
+	}
+	return true
 }
 
 func (wh Eeaao) createNS(md EeaaoReqMetadata, res *dns.Msg) error {
@@ -330,14 +340,14 @@ func (wh Eeaao) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 			} else if parts[0] == "_dmarc" {
 				Eeaao.createDMARC(wh, md, res)
 			} else if len(parts) == 3 && parts[0] == "myip" {
-//				if w.request.IsEdns0() != nil && res.IsEdns0() == nil {
-//					res.SetEdns0(w.request.IsEdns0().UDPSize(), true)
-//				}
+				//				if w.request.IsEdns0() != nil && res.IsEdns0() == nil {
+				//					res.SetEdns0(w.request.IsEdns0().UDPSize(), true)
+				//				}
 				Eeaao.whoami(wh, state, res)
 			} else {
 				Eeaao.createSPF(wh, md, res)
 			}
-		} else if len(parts) == 3 && Contains(staticHostKeys, parts[0]) {
+		} else if len(parts) == 3 && Eeaao.hasHost(wh, parts[0]) {
 			Eeaao.returnHost(wh, md, res)
 		} else if len(parts) == 3 && parts[0] == "myip" {
 			Eeaao.whoami(wh, state, res)
