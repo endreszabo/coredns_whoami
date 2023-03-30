@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/coredns/coredns/plugin"
+//	"github.com/coredns/coredns/coremain"
 	"github.com/coredns/coredns/request"
 
 	"os"
@@ -156,18 +157,15 @@ func (wh Eeaao) whoami(state request.Request, res *dns.Msg) error {
 	ip := state.IP()
 	txt := new(dns.TXT)
 
+	rr := new(dns.TXT)
+	rr.Hdr = dns.RR_Header{Name: state.QName(), Rrtype: dns.TypeTXT, Class: state.QClass(), Ttl: 5}
+	rr.Txt = []string{ip}
+	res.Answer = append(res.Answer, rr)
+
 	switch state.Family() {
 	case 1:
-		rr := new(dns.A)
-		rr.Hdr = dns.RR_Header{Name: state.QName(), Rrtype: dns.TypeA, Class: state.QClass(), Ttl: 5}
-		rr.A = net.ParseIP(ip).To4()
-		res.Answer = append(res.Answer, rr)
 		txt.Txt = append(txt.Txt, "ip_family=ipv4")
 	case 2:
-		rr := new(dns.AAAA)
-		rr.Hdr = dns.RR_Header{Name: state.QName(), Rrtype: dns.TypeAAAA, Class: state.QClass(), Ttl: 5}
-		rr.AAAA = net.ParseIP(ip)
-		res.Answer = append(res.Answer, rr)
 		txt.Txt = append(txt.Txt, "ip_family=ipv6")
 	}
 
@@ -180,6 +178,7 @@ func (wh Eeaao) whoami(state request.Request, res *dns.Msg) error {
 	txt.Txt = append(txt.Txt, "dns_id="+strconv.Itoa(int(res.Id)))
 	txt.Txt = append(txt.Txt, "ip_protocol="+state.Proto())
 	txt.Txt = append(txt.Txt, "source_port="+state.Port())
+//	txt.Txt = append(txt.Txt, "git_commit="+coremain.GitCommit)
 
 	if timeText, err := time.Now().In(utc).MarshalText(); err == nil {
 		txt.Txt = append(txt.Txt, "hit_time="+string(timeText))
@@ -187,6 +186,27 @@ func (wh Eeaao) whoami(state request.Request, res *dns.Msg) error {
 
 	res.Extra = append(res.Extra, txt)
 
+	/*
+	if option := res.IsEdns0(); option != nil {
+		var exists bool
+
+		for _, o := range option.Option {
+			if e, ok := o.(*dns.EDNS0_NSID); ok {
+				e.Code = dns.EDNS0NSID
+				e.Nsid = hex.EncodeToString([]byte(hostname))
+				exists = true
+			}
+		}
+
+		// Append the NSID if it doesn't exist in EDNS0 options
+		if !exists {
+			option.Option = append(option.Option, &dns.EDNS0_NSID{
+				Code: dns.EDNS0NSID,
+				Nsid: hex.EncodeToString([]byte(hostname)),
+			})
+		}
+	}
+	*/
 	return nil
 }
 
@@ -309,6 +329,11 @@ func (wh Eeaao) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 				Eeaao.createDKIM(wh, md, res)
 			} else if parts[0] == "_dmarc" {
 				Eeaao.createDMARC(wh, md, res)
+			} else if len(parts) == 3 && parts[0] == "myip" {
+//				if w.request.IsEdns0() != nil && res.IsEdns0() == nil {
+//					res.SetEdns0(w.request.IsEdns0().UDPSize(), true)
+//				}
+				Eeaao.whoami(wh, state, res)
 			} else {
 				Eeaao.createSPF(wh, md, res)
 			}
