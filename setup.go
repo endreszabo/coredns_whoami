@@ -1,4 +1,4 @@
-package defzone
+package whoami
 
 import (
 	"github.com/coredns/caddy"
